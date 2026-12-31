@@ -56,8 +56,8 @@ ARTICLE_TABLE = "blog_Article"
 #   "tag"     ：使用 Z-Blog 标签名称（可能有多个）
 # 两项可自由组合，例如 categories 填 "tag"、tags 填 "category" 即为互换；
 # 两项填同一个值时，两个字段会写入相同的名称列表。
-CATEGORIES_SOURCE = "category"
-TAGS_SOURCE = "tag"
+CATEGORIES_SOURCE = "tag"
+TAGS_SOURCE = "category"
 
 # 正文里的博客地址占位符，输出时会被配置表里的 ZC_BLOG_HOST 替换
 HOST_PLACEHOLDER = "<#ZC_BLOG_HOST#>"
@@ -340,12 +340,14 @@ def build_front_matter(article, categories, tags, cate_order=None, cate_intro=No
     ]
 
     # url 字段：路径段来自分类表的 cate_Intro（slug 化后），文件名是 log_Url + ".htm"
-    # 例如 cate_Intro = "Don Quixote"、log_Url = "2" -> url: "/don-quixote/2.htm"
+    # 例如 cate_Intro = "The Golden Bowl"、log_Url = "129" -> url: "/the-golden-bowl/129.htm"
+    # 注意：这里只用文章的 log_Url 原值，不用 make_slug（后者在 log_Url 为空时
+    # 会回退到文章编号，不能直接用作 URL 文件名）。
     if cate_intro is not None:
         section = slugify(cate_intro.get(article["cate_id"], ""))
-        if section:
-            # 文件名直接用文章自带的 log_Url（slug 已是 log_Url 或文章编号）
-            lines.append(f"url: {make_yaml_string(f'/{section}/{slug}.htm')}")
+        log_url = (article["url"] or "").strip()
+        if section and log_url:
+            lines.append(f"url: {make_yaml_string(f'/{section}/{log_url}.htm')}")
 
     # 置顶文章额外记录一个 weight，数值越小越靠前
     if article["is_top"]:
@@ -403,15 +405,21 @@ def build_markdown(article, categories, tags, cate_order, cate_intro, blog_host)
     return markdown_text.replace(HOST_PLACEHOLDER, blog_host)
 
 
-def make_filename(article):
+def make_filename(article, section=""):
     """
-    生成输出文件名，格式：slug.md。
-    slug 规则与 make_slug 一致（log_Url 非空用 log_Url，否则用文章编号）。
-    参数 article：文章字典。
-    返回：文件名字符串，例如 "1201.md"。
+    生成输出文件相对路径，格式：[section/]slug.md。
+    Z-Blog 的 log_Url 在不同分类之间会重复（同一分类下编号唯一），
+    因此按"分类子目录 + log_Url"组织文件，避免互相覆盖。
+    参数：
+        article：文章字典。
+        section：分类的 slug 化路径段（来自 cate_Intro），为空时不带子目录。
+    返回：相对路径字符串，例如 "the-golden-bowl/11.md" 或 "1201.md"。
     """
-    # 文件名直接使用 slug + .md 后缀
-    return f"{make_slug(article)}.md"
+    # 文件名直接使用 slug + .md 后缀，前面带上分类子目录
+    filename = f"{make_slug(article)}.md"
+    if section:
+        return f"{section}/{filename}"
+    return filename
 
 
 # ==================== 主流程 ====================
@@ -447,8 +455,13 @@ def convert_all(db_path, output_dir):
     for index, article in enumerate(articles, start=1):
         # 生成 Markdown 内容（正文里的 <#ZC_BLOG_HOST#> 已替换为真实地址）
         markdown_text = build_markdown(article, categories, tags, cate_order, cate_intro, blog_host)
-        # 拼出完整输出路径
-        output_path = os.path.join(output_dir, make_filename(article))
+        # 计算该文章的分类子目录（与 front matter 里 url 字段的路径段保持一致）
+        section = slugify(cate_intro.get(article["cate_id"], ""))
+        # 拼出完整输出路径（按分类子目录组织，避免不同分类的 log_Url 互相覆盖）
+        relative_path = make_filename(article, section)
+        output_path = os.path.join(output_dir, relative_path)
+        # 子目录不存在时创建（os.makedirs 会递归创建父目录）
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
         # 以 UTF-8 编码写入文件（Hugo 要求 UTF-8）
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(markdown_text)
